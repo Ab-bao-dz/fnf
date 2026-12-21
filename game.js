@@ -672,12 +672,24 @@ $('play').onclick = start;
     // Điểm giữa thanh = chỗ xanh/xanh dương gặp nhau
     const dividerX = barW * (1 - bfPercent / 100);
 
-        const iconSize = 110;
-    // Đưa 2 icon nằm cân đối hai bên vạch chia dividerX
-    let garLeft = dividerX - iconSize + 15;
-    let bfLeft = dividerX - 15;
-    garLeft = Math.max(-20, Math.min(barW - iconSize - 20, garLeft));
-    bfLeft = Math.max(20, Math.min(barW - iconSize + 20, bfLeft));
+            const iconSize = 110;
+    const gap = 35; // Khoảng cách tính từ vạch chia ra tâm mỗi icon (tăng nếu muốn 2 icon cách xa nhau hơn)
+
+    // Tính vị trí từ tâm của icon rồi trừ đi nửa chiều rộng (55px)
+    let garLeft = (dividerX - gap) - (iconSize / 2);
+    let bfLeft = (dividerX + gap) - (iconSize / 2);
+
+    // Giữ cả cụm 2 icon nằm gọn trong thanh máu, không ép đè vào nhau ở 2 đầu
+    const minLeft = -15;
+    const maxRight = barW - iconSize + 15;
+    if (garLeft < minLeft) {
+      garLeft = minLeft;
+      bfLeft = garLeft + gap * 2;
+    }
+    if (bfLeft > maxRight) {
+      bfLeft = maxRight;
+      garLeft = bfLeft - gap * 2;
+    }
 
 
     iconGar.style.left = garLeft + 'px';
