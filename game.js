@@ -672,12 +672,13 @@ $('play').onclick = start;
     // Điểm giữa thanh = chỗ xanh/xanh dương gặp nhau
     const dividerX = barW * (1 - bfPercent / 100);
 
-    const iconHalf = 55;
-    // Icon đúng giữa thanh (ôm divider)
-    let garLeft = dividerX - iconHalf * 0.95;
-    let bfLeft = dividerX - iconHalf * 0.08;
-    garLeft = Math.max(-28, Math.min(barW - iconHalf - 8, garLeft));
-    bfLeft = Math.max(8, Math.min(barW - iconHalf + 20, bfLeft));
+        const iconSize = 110;
+    // Đưa 2 icon nằm cân đối hai bên vạch chia dividerX
+    let garLeft = dividerX - iconSize + 15;
+    let bfLeft = dividerX - 15;
+    garLeft = Math.max(-20, Math.min(barW - iconSize - 20, garLeft));
+    bfLeft = Math.max(20, Math.min(barW - iconSize + 20, bfLeft));
+
 
     iconGar.style.left = garLeft + 'px';
     iconBf.style.left = bfLeft + 'px';
