@@ -1,4 +1,87 @@
 (() => {
+  // ===== iOS 10 / Safari 10 polyfills =====
+  if (!String.prototype.padStart) {
+    String.prototype.padStart = function (targetLength, padString) {
+      targetLength = targetLength >> 0;
+      padString = String(padString || ' ');
+      if (this.length >= targetLength) return String(this);
+      targetLength = targetLength - this.length;
+      if (targetLength > padString.length) {
+        padString += padString.repeat
+          ? padString.repeat(Math.ceil(targetLength / padString.length))
+          : Array(Math.ceil(targetLength / padString.length) + 1).join(padString);
+      }
+      return padString.slice(0, targetLength) + String(this);
+    };
+  }
+  if (!Object.values) {
+    Object.values = function (obj) {
+      var keys = Object.keys(obj);
+      var vals = [];
+      for (var i = 0; i < keys.length; i++) vals.push(obj[keys[i]]);
+      return vals;
+    };
+  }
+  if (!Object.entries) {
+    Object.entries = function (obj) {
+      var keys = Object.keys(obj);
+      var out = [];
+      for (var i = 0; i < keys.length; i++) out.push([keys[i], obj[keys[i]]]);
+      return out;
+    };
+  }
+  // fetch polyfill (iOS < 10.3) — minimal GET text / arraybuffer
+  if (typeof window.fetch !== 'function') {
+    window.fetch = function (url, opts) {
+      opts = opts || {};
+      return new Promise(function (resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        xhr.open(opts.method || 'GET', url, true);
+        if (opts.headers) {
+          var hs = opts.headers;
+          if (typeof hs.forEach === 'function') {
+            hs.forEach(function (v, k) { xhr.setRequestHeader(k, v); });
+          } else {
+            for (var k in hs) if (hs.hasOwnProperty(k)) xhr.setRequestHeader(k, hs[k]);
+          }
+        }
+        xhr.onload = function () {
+          var ok = xhr.status >= 200 && xhr.status < 300;
+          var headers = {
+            get: function (name) { return xhr.getResponseHeader(name); }
+          };
+          resolve({
+            ok: ok,
+            status: xhr.status,
+            statusText: xhr.statusText,
+            headers: headers,
+            url: url,
+            text: function () { return Promise.resolve(xhr.responseText); },
+            arrayBuffer: function () {
+              if (xhr.responseType === 'arraybuffer' && xhr.response) {
+                return Promise.resolve(xhr.response);
+              }
+              // fallback: encode responseText (not ideal for binary)
+              var s = xhr.responseText || '';
+              var buf = new ArrayBuffer(s.length);
+              var view = new Uint8Array(buf);
+              for (var i = 0; i < s.length; i++) view[i] = s.charCodeAt(i) & 0xff;
+              return Promise.resolve(buf);
+            },
+            json: function () {
+              try { return Promise.resolve(JSON.parse(xhr.responseText)); }
+              catch (e) { return Promise.reject(e); }
+            }
+          });
+        };
+        xhr.onerror = function () { reject(new TypeError('Network request failed')); };
+        xhr.onabort = function () { reject(new DOMException('Aborted', 'AbortError')); };
+        if (opts.credentials === 'include') xhr.withCredentials = true;
+        try { xhr.send(opts.body || null); } catch (e) { reject(e); }
+      });
+    };
+  }
+
   const KEY = { KeyA:0, ArrowLeft:0, KeyS:1, ArrowDown:1, KeyW:2, ArrowUp:2, KeyD:3, ArrowRight:3 };
   const COL = ['#c24b99', '#00ffff', '#12fa05', '#f9393f'];
   const NOTE_NAMES = ['purple', 'blue', 'green', 'red'];
@@ -16,7 +99,7 @@
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   let audioCtx = null, bufI = null, bufV = null, srcI = null, srcV = null, audioStartTime = 0, audioPausedAt = 0;
   let useHtmlAudio = false, htmlAudioI = null, htmlAudioV = null;
-  let startT = 0, combo = 0, maxC = 0, hits = 0, total = 0, misses = 0;
+  let startT = 0, combo = 0, maxC = 0, hits = 0, total = 0, misses = 0, score = 0;
   let hp = 1, state = 'menu', anim = null, speed = 1.4, ended = false;
   const held = new Set();
   let pressAnim = [0, 0, 0, 0];
@@ -24,7 +107,13 @@
   let botplayMode = false, practiceMode = false, perfMode = false;
 
   const canvas = document.getElementById('c');
-  const ctx = canvas.getContext('2d', { alpha: false });
+  // Second arg { alpha:false } is fine on Safari 10; fall back if it throws
+  let ctx;
+  try {
+    ctx = canvas.getContext('2d', { alpha: false });
+  } catch (e) {
+    ctx = canvas.getContext('2d');
+  }
   const $ = id => document.getElementById(id);
 
   const ua = navigator.userAgent || '';
@@ -237,91 +326,137 @@
     });
   }
 
-  async function loadXml(path, embedded) {
+  // No async/await — Safari iOS 10 does not support them
+  function loadXml(path, embedded) {
     // XML atlases are embedded as plain strings in assets-data.js.
     if (window.ASSETS_DATA && typeof window.ASSETS_DATA[path] === 'string' && window.ASSETS_DATA[path].indexOf('data:') !== 0) {
-      return window.ASSETS_DATA[path];
+      return Promise.resolve(window.ASSETS_DATA[path]);
     }
     // Prefer real XML file on disk so atlas matches the PNG we ship.
-    try {
-      const r = await fetch(path);
-      if (r.ok) {
-        const t = await r.text();
-        if (t && t.indexOf('<SubTexture') !== -1) return t;
+    // Use XHR first (works on iOS 10.0–10.2 without fetch)
+    return new Promise(function (resolve) {
+      function finish(text) {
+        if (text && text.indexOf('<SubTexture') !== -1) resolve(text);
+        else if (embedded) resolve(embedded);
+        else resolve(null);
       }
-    } catch (e) {}
-    if (embedded) return embedded;
-    return null;
+      try {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', path, true);
+        xhr.onload = function () {
+          if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.responseText)) {
+            finish(xhr.responseText);
+          } else {
+            finish(null);
+          }
+        };
+        xhr.onerror = function () {
+          // try fetch polyfill if present
+          if (typeof fetch === 'function') {
+            fetch(path).then(function (r) {
+              if (!r.ok) return null;
+              return r.text();
+            }).then(function (t) { finish(t); }).catch(function () { finish(null); });
+          } else {
+            finish(null);
+          }
+        };
+        xhr.send();
+      } catch (e) {
+        finish(null);
+      }
+    });
   }
 
-  async function loadAssets() {
-    bg = await loadImage('assets/img/garStage.png').catch(() => null);
-    fadingBg = await loadImage('assets/img/fading.png').catch(() => null);
-    noteImg = await loadImage('assets/notes/NOTE_assets.png').catch(() => null);
+  function loadAssets() {
+    return loadImage('assets/img/garStage.png').catch(function () { return null; }).then(function (img) {
+      bg = img;
+      return loadImage('assets/img/fading.png').catch(function () { return null; });
+    }).then(function (img) {
+      fadingBg = img;
+      return loadImage('assets/notes/NOTE_assets.png').catch(function () { return null; });
+    }).then(function (img) {
+      noteImg = img;
 
-    // Menu background (Garcello vàng)
-    const menuBgUrl = getAssetUrl('assets/img/menuBG.png');
-    if (menuBgUrl) {
-      const menuEl = $('menu');
-      if (menuEl) menuEl.style.backgroundImage = 'url(\'' + menuBgUrl + '\')';
-    }
-    const noteXml = await loadXml('assets/notes/NOTE_assets.xml', window.NOTE_ATLAS_XML);
-    noteAtlas = noteXml ? parseAtlas(noteXml) : {};
-    // Clamp: nếu atlas to hơn PNG (file:// fallback sai) thì dùng embedded đã scale
-    if (noteImg && noteImg.naturalWidth) {
-      let bad = false;
-      for (const k of Object.keys(noteAtlas)) {
-        const fr = noteAtlas[k];
-        if (fr.x + fr.w > noteImg.naturalWidth + 2 || fr.y + fr.h > noteImg.naturalHeight + 2) { bad = true; break; }
+      // Menu background (Garcello vàng)
+      var menuBgUrl = getAssetUrl('assets/img/menuBG.png');
+      if (menuBgUrl) {
+        var menuEl = $('menu');
+        if (menuEl) menuEl.style.backgroundImage = 'url(\'' + menuBgUrl + '\')';
       }
-      if (bad && window.NOTE_ATLAS_XML) {
-        console.warn('Note atlas mismatch PNG — using embedded scaled atlas');
-        noteAtlas = parseAtlas(window.NOTE_ATLAS_XML);
+      return loadXml('assets/notes/NOTE_assets.xml', window.NOTE_ATLAS_XML);
+    }).then(function (noteXml) {
+      noteAtlas = noteXml ? parseAtlas(noteXml) : {};
+      // Clamp: nếu atlas to hơn PNG (file:// fallback sai) thì dùng embedded đã scale
+      if (noteImg && noteImg.naturalWidth) {
+        var bad = false;
+        var keys = Object.keys(noteAtlas);
+        for (var i = 0; i < keys.length; i++) {
+          var fr = noteAtlas[keys[i]];
+          if (fr.x + fr.w > noteImg.naturalWidth + 2 || fr.y + fr.h > noteImg.naturalHeight + 2) { bad = true; break; }
+        }
+        if (bad && window.NOTE_ATLAS_XML) {
+          console.warn('Note atlas mismatch PNG — using embedded scaled atlas');
+          noteAtlas = parseAtlas(window.NOTE_ATLAS_XML);
+        }
       }
-    }
-    if (!Object.keys(noteAtlas).length) console.warn('Note atlas empty — using fallback arrows');
+      if (!Object.keys(noteAtlas).length) console.warn('Note atlas empty — using fallback arrows');
 
-     const charFiles = {
-      garNormal: ['garcello/normal.png', 'garcello/normal.xml'],
-      garWeak:   ['garcello/weak.png',   'garcello/weak.xml'],
-      garDead:   ['garcello/dead.png',   'garcello/dead.xml'],
-      bf:        ['bf/bf.png',           null]  // optimized bf.png → dùng atlas nhúng
-    };
-    const emb = window.CHAR_ATLAS_XML || {};
-    for (const [key, files] of Object.entries(charFiles)) {
+      var charFiles = {
+        garNormal: ['garcello/normal.png', 'garcello/normal.xml'],
+        garWeak:   ['garcello/weak.png',   'garcello/weak.xml'],
+        garDead:   ['garcello/dead.png',   'garcello/dead.xml'],
+        bf:        ['bf/bf.png',           null]  // optimized bf.png → dùng atlas nhúng
+      };
+      var emb = window.CHAR_ATLAS_XML || {};
+      var entries = Object.entries(charFiles);
+      // Load characters sequentially (safer on low-RAM iOS 10)
+      var chain = Promise.resolve();
+      for (var ei = 0; ei < entries.length; ei++) {
+        (function (key, files) {
+          chain = chain.then(function () {
+            return loadImage('assets/characters/' + files[0]).then(function (img) {
+              var xmlP;
+              if (files[1]) {
+                xmlP = loadXml('assets/characters/' + files[1], emb[key]);
+              } else if (emb[key]) {
+                xmlP = Promise.resolve(emb[key]);
+              } else {
+                xmlP = Promise.resolve(null);
+              }
+              return xmlP.then(function (xml) {
+                if (img && xml) {
+                  var frames = parseAtlas(xml);
+                  charAtlases[key] = { img: img, frames: frames, refSize: computeRefSize(frames) };
+                }
+              });
+            }).catch(function (e) {
+              console.warn('Failed to load', key, e);
+            });
+          });
+        })(entries[ei][0], entries[ei][1]);
+      }
+      return chain;
+    }).then(function () {
+      charAtlases.garGhost = charAtlases.garDead; // Dùng chung bộ dữ liệu, tiết kiệm RAM và khớp tên animation
+
+      // Warm-up draw (helps first frame on some browsers)
       try {
-        const img = await loadImage('assets/characters/' + files[0]);
-        let xml = null;
-        if (files[1]) {
-          xml = await loadXml('assets/characters/' + files[1], emb[key]);
-        } else if (emb[key]) {
-          xml = emb[key];
+        var imgs = [bg, fadingBg, noteImg].concat(Object.values(charAtlases).map(function (c) { return c.img; }));
+        for (var i = 0; i < imgs.length; i++) {
+          var im = imgs[i];
+          if (im && im.complete) ctx.drawImage(im, 0, 0, 1, 1);
         }
-        if (img && xml) {
-          const frames = parseAtlas(xml);
-          charAtlases[key] = { img, frames, refSize: computeRefSize(frames) };
+      } catch (e) {}
+      var hint = $('loadHint');
+      if (hint) {
+        if (location.protocol === 'file:') {
+          hint.textContent = 'Sẵn sàng (local) · chọn bài rồi bấm PLAY';
+        } else {
+          hint.textContent = 'Sẵn sàng · chọn bài rồi bấm PLAY';
         }
-      } catch (e) {
-        console.warn('Failed to load', key, e);
       }
-    }
-    charAtlases.garGhost = charAtlases.garDead; // Dùng chung bộ dữ liệu, tiết kiệm RAM và khớp tên animation
-
-    // Warm-up draw (helps first frame on some browsers)
-    try {
-      const imgs = [bg, fadingBg, noteImg, ...Object.values(charAtlases).map(c => c.img)];
-      for (const im of imgs) {
-        if (im && im.complete) ctx.drawImage(im, 0, 0, 1, 1);
-      }
-    } catch (e) {}
-    const hint = $('loadHint');
-    if (hint) {
-      if (location.protocol === 'file:') {
-        hint.textContent = 'Sẵn sàng (local) · chọn bài rồi bấm PLAY';
-      } else {
-        hint.textContent = 'Sẵn sàng · chọn bài rồi bấm PLAY';
-      }
-    }
+    });
   }
 
   function framesFor(atlas, prefix) {
@@ -632,13 +767,16 @@ $('play').onclick = start;
   // Garcello Nerves:       (6,2) / (7,2)
   // Garcello Ghost:        (8,2) / (9,2)
   const ICON_CELL = 150;
-  const ICON_DISPLAY = 110;
+  const ICON_DISPLAY = 90; // khớp CSS .hp-icon
   const ICON_SCALE = ICON_DISPLAY / ICON_CELL;
-  const ICON_GRID_W = 1500 * ICON_SCALE;
-  const ICON_GRID_H = 900 * ICON_SCALE;
+  const ICON_GRID_W = Math.round(1500 * ICON_SCALE);
+  const ICON_GRID_H = Math.round(900 * ICON_SCALE);
 
   function iconPos(col, row) {
-    return (-col * ICON_DISPLAY) + 'px ' + (-row * ICON_DISPLAY) + 'px';
+    // Dùng số nguyên px — tránh subpixel làm vỡ sprite trên iOS
+    var x = -Math.round(col * ICON_DISPLAY);
+    var y = -Math.round(row * ICON_DISPLAY);
+    return x + 'px ' + y + 'px';
   }
 
   function getGarIconCell(losing) {
@@ -649,12 +787,13 @@ $('play').onclick = start;
   }
 
   function updateHpIcons(forceReset) {
-    const iconGar = $('iconGar');
-    const iconBf = $('iconBf');
-    const hpEl = $('hp');
-    if (!iconGar || !iconBf || !hpEl) return;
+    var iconGar = $('iconGar');
+    var iconBf = $('iconBf');
+    var hpEl = $('hp');
+    var fillEl = $('hpfill');
+    if (!iconGar || !iconBf || !hpEl || !fillEl) return;
 
-    const gridUrl = getAssetUrl('assets/icons/iconGrid.png');
+    var gridUrl = getAssetUrl('assets/icons/iconGrid.png');
     if (forceReset || currentGarIconSrc !== gridUrl) {
       currentGarIconSrc = gridUrl;
       iconGar.style.backgroundImage = 'url(\'' + gridUrl + '\')';
@@ -663,68 +802,74 @@ $('play').onclick = start;
       iconBf.style.backgroundSize = ICON_GRID_W + 'px ' + ICON_GRID_H + 'px';
       iconGar.style.backgroundRepeat = 'no-repeat';
       iconBf.style.backgroundRepeat = 'no-repeat';
+      // iOS đôi khi cần set lại width/height inline
+      iconGar.style.width = ICON_DISPLAY + 'px';
+      iconGar.style.height = ICON_DISPLAY + 'px';
+      iconBf.style.width = ICON_DISPLAY + 'px';
+      iconBf.style.height = ICON_DISPLAY + 'px';
     }
 
-    const bfPercent = Math.max(0, Math.min(100, (hp / 2) * 100));
-    $('hpfill').style.width = bfPercent + '%';
+    var bfPercent = Math.max(0, Math.min(100, (hp / 2) * 100));
+    fillEl.style.width = bfPercent + '%';
 
-    const barW = hpEl.offsetWidth ? (window._barW = hpEl.offsetWidth) : (window._barW || 400);
-    // Điểm giữa thanh = chỗ xanh/xanh dương gặp nhau
-    const dividerX = barW * (1 - bfPercent / 100);
+    var barW = hpEl.offsetWidth || window._barW || 400;
+    if (hpEl.offsetWidth) window._barW = hpEl.offsetWidth;
 
-            const iconSize = 110;
-    const gap = 35; // Khoảng cách tính từ vạch chia ra tâm mỗi icon (tăng nếu muốn 2 icon cách xa nhau hơn)
+    // Vạch chia HP (mép trái phần xanh dương = phía BF)
+    var dividerX = barW * (1 - bfPercent / 100);
 
-    // Tính vị trí từ tâm của icon rồi trừ đi nửa chiều rộng (55px)
-    let garLeft = (dividerX - gap) - (iconSize / 2);
-    let bfLeft = (dividerX + gap) - (iconSize / 2);
+    // FNF gốc: 2 icon CÙNG HÀNG, chồng lên nhau quanh vạch chia
+    // iconOffset ~ 26 trên icon 150px → scale theo ICON_DISPLAY
+    var iconHalf = ICON_DISPLAY / 2;
+    var iconOffset = Math.round(ICON_DISPLAY * (26 / 150)); // ~16 với icon 90
+    // Garcello (opponent) bên trái, BF (player, flip) bên phải — overlap mạnh
+    var garLeft = Math.round(dividerX - (ICON_DISPLAY - iconOffset));
+    var bfLeft  = Math.round(dividerX - iconOffset);
 
-    // Giữ cả cụm 2 icon nằm gọn trong thanh máu, không ép đè vào nhau ở 2 đầu
-    const minLeft = -15;
-    const maxRight = barW - iconSize + 15;
-    if (garLeft < minLeft) {
-      garLeft = minLeft;
-      bfLeft = garLeft + gap * 2;
-    }
-    if (bfLeft > maxRight) {
-      bfLeft = maxRight;
-      garLeft = bfLeft - gap * 2;
-    }
-
+    var minL = Math.round(-iconHalf);
+    var maxL = Math.round(barW - iconHalf);
+    if (garLeft < minL) garLeft = minL;
+    if (bfLeft  > maxL) bfLeft  = maxL;
 
     iconGar.style.left = garLeft + 'px';
-    iconBf.style.left = bfLeft + 'px';
+    iconBf.style.left  = bfLeft  + 'px';
+    iconGar.style.top = '50%';
+    iconBf.style.top  = '50%';
+    iconGar.style.marginTop = (-iconHalf) + 'px';
+    iconBf.style.marginTop  = (-iconHalf) + 'px';
 
-    const bfLosing = bfPercent < 20;
-    const garLosing = bfPercent > 80;
-    iconBf.classList.toggle('lose', bfLosing);
-    iconGar.classList.toggle('lose', garLosing);
+    var bfLosing = bfPercent < 20;
+    var garLosing = bfPercent > 80;
 
     // Cắt đúng ô từ iconGrid
-    const garCell = getGarIconCell(garLosing);
-    const bfCell = bfLosing ? [1, 0] : [0, 0];
+    var garCell = getGarIconCell(garLosing);
+    var bfCell = bfLosing ? [1, 0] : [0, 0];
     iconGar.style.backgroundPosition = iconPos(garCell[0], garCell[1]);
     iconBf.style.backgroundPosition = iconPos(bfCell[0], bfCell[1]);
 
-    // Icon nảy nhẹ theo camZoom (beat)
-    const iconScale = 0.95 + (camZoom - 1) * 2.5;
-    iconGar.style.transform = 'scale(' + iconScale + ')';
-    iconGar.style.webkitFilter = '';
-    iconGar.style.filter = '';
-    iconBf.style.transform = 'scaleX(-1) scale(' + iconScale + ')';
+    // Nảy nhẹ theo beat — BF lật ngang nhìn về Garcello
+    var iconScale = 0.95 + (camZoom - 1) * 2.5;
+    if (iconScale < 0.9) iconScale = 0.9;
+    if (iconScale > 1.15) iconScale = 1.15;
+    var garTx = 'scale(' + iconScale + ')';
+    var bfTx = 'scaleX(-1) scale(' + iconScale + ')';
+    iconGar.style.webkitTransform = garTx;
+    iconGar.style.transform = garTx;
+    iconBf.style.webkitTransform = bfTx;
+    iconBf.style.transform = bfTx;
   }
 
 
   function start() {
     botplayMode = $('botplay') ? $('botplay').checked : false;
     practiceMode = $('practice') ? $('practice').checked : false;
-    // BG + notes + voices; không vẽ sprite BF/Garcello (nhẹ máy)
+    // Giữ nền + nốt; TẮT sprite nhân vật (theo yêu cầu — nhẹ máy / iOS 10)
     optNoBg = false;
     optNoOpp = false;
-    optNoSprites = true;  // bỏ sprite nhân vật
+    optNoSprites = true;
     optNoHp = false;
     voicesEnabled = true;
-    perfMode = true;
+    perfMode = true; // không vẽ character atlas
     const hpEl = $('hp');
     if (hpEl) hpEl.style.display = '';
     const k = chartKey();
@@ -861,6 +1006,7 @@ $('play').onclick = start;
     }
 
     combo = maxC = hits = misses = 0;
+    score = 0;
     hp = 1;
     ended = false;
     pressAnim = [0,0,0,0];
@@ -1015,9 +1161,9 @@ $('play').onclick = start;
       hits++; combo++;
       if (combo > maxC) maxC = combo;
       judgmentMs = Math.round(bd);
-      if (bd <= 45) { judgment = 'SICK!'; judgmentColor = '#72f7ff'; }
-      else if (bd <= 90) { judgment = 'GOOD'; judgmentColor = '#8dff75'; }
-      else { judgment = 'BAD'; judgmentColor = '#ffb45e'; }
+      if (bd <= 45) { judgment = 'SICK!'; judgmentColor = '#72f7ff'; score += 350; }
+      else if (bd <= 90) { judgment = 'GOOD'; judgmentColor = '#8dff75'; score += 200; }
+      else { judgment = 'BAD'; judgmentColor = '#ffb45e'; score += 100; }
       judgmentTimer = 48;
       hp = Math.min(2, hp + (judgment === 'BAD' ? 0.01 : 0.035));
       hud();
@@ -1044,6 +1190,7 @@ $('play').onclick = start;
         hits++; combo++;
         if (combo > maxC) maxC = combo;
         judgment = 'SICK!'; judgmentColor = '#72f7ff'; judgmentMs = 0; judgmentTimer = 48;
+        score += 350;
         hp = Math.min(2, hp + 0.035);
         hud();
         continue;
@@ -1061,9 +1208,26 @@ $('play').onclick = start;
     }
   }
 
+  function ensureHudStats() {
+    var el = $('hudStats');
+    if (el) return el;
+    var game = $('game');
+    if (!game) return null;
+    el = document.createElement('div');
+    el.id = 'hudStats';
+    el.className = 'hud-stats';
+    el.textContent = 'Score: 0 | Misses: 0 | Health: 50';
+    game.appendChild(el);
+    return el;
+  }
+
   function hud() {
-    // Health bar only – Score / Accuracy / Combo remain hidden
     updateHpIcons(false);
+    var el = ensureHudStats();
+    if (!el) return;
+    var healthPct = Math.round(Math.max(0, Math.min(100, (hp / 2) * 100)));
+    el.textContent = 'Score: ' + score + ' | Misses: ' + misses + ' | Health: ' + healthPct;
+    el.style.display = 'block';
   }
 
 
@@ -1130,9 +1294,9 @@ $('play').onclick = start;
       if (i === 0 && judgmentTimer > 0) judgmentTimer--;
     }
 
-    // Throttle HUD icon position updates (skip entirely in perfMode)
+    // Luôn cập nhật icon HP (kể cả perfMode) — đây là thứ thay sprite khi tắt nhân vật
     iconTick++;
-    if (!optNoHp && !perfMode && (!lowEnd || (iconTick % 4) === 0)) updateHpIcons(false);
+    if (!optNoHp && (!lowEnd || (iconTick % 3) === 0)) updateHpIcons(false);
 
     const W = layout.W || canvas.width, H = layout.H || canvas.height;
 
@@ -1348,9 +1512,11 @@ $('play').onclick = start;
     if (iconGar && song === 'fading') iconGar.style.opacity = '0';
     $('resu').classList.remove('hidden');
     $('rtitle').textContent = ok && hp > 0 ? 'SONG CLEAR!' : 'GAME OVER';
-    // No score / accuracy display
-    $('rscore').textContent = '';
-    $('racc').textContent = practiceMode ? 'PRACTICE MODE' : (ok ? 'Nice!' : 'Try again');
+    var acc = total > 0 ? Math.round((hits / total) * 1000) / 10 : 0;
+    if ($('rscore')) $('rscore').textContent = 'Score: ' + score + '  |  Misses: ' + misses;
+    if ($('racc')) $('racc').textContent = practiceMode ? 'PRACTICE MODE' : ('Accuracy: ' + acc + '%  ·  Max Combo: ' + maxC);
+    var hs = $('hudStats');
+    if (hs) hs.style.display = 'none';
   }
 
   function pause() {
@@ -1399,6 +1565,8 @@ $('play').onclick = start;
       hpEl.style.display = '';
       hpEl.style.transform = ''; // restore CSS translateX(-50%)
     }
+    var hs = $('hudStats');
+    if (hs) hs.style.display = 'none';
   }
 
 
