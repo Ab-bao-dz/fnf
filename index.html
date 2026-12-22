@@ -20,6 +20,8 @@
     navigator.serviceWorker.register('./sw.js');
   }
 </script>
+<button id="fsBtn" style="position:fixed;top:10px;right:10px;z-index:9999;padding:6px 10px;background:rgba(0,0,0,.6);color:#fff;border:1px solid #fff;border-radius:6px">⛶ Fullscreen</button>
+<script>fsBtn.onclick=function(){var d=document.documentElement;(document.fullscreenElement||document.webkitFullscreenElement)?(document.exitFullscreen?document.exitFullscreen():document.webkitExitFullscreen()):(d.requestFullscreen?d.requestFullscreen():d.webkitRequestFullscreen?d.webkitRequestFullscreen():alert('Bấm Chia sẻ -> Thêm vào MH chính để Fullscreen!'))};</script>
 
   <div id="menu" class="screen">
     <h1 id="menuTitle">GARCELLO</h1>
