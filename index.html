@@ -15,6 +15,12 @@
   </style>
 </head>
 <body>
+  <script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js');
+  }
+</script>
+
   <div id="menu" class="screen">
     <h1 id="menuTitle">GARCELLO</h1>
     <p class="sub">Smoke 'Em Out Struggle · iPhone 5</p>
